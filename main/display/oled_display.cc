@@ -5,6 +5,7 @@
 #include "settings.h"
 
 #include <algorithm>
+#include <cstring>
 #include <string>
 
 #include <esp_err.h>
@@ -19,6 +20,57 @@ LV_FONT_DECLARE(BUILTIN_TEXT_FONT);
 LV_FONT_DECLARE(BUILTIN_ICON_FONT);
 LV_FONT_DECLARE(font_material_symbols_30_1);
 LV_FONT_DECLARE(font_noto_emoji_30_1);
+
+namespace {
+lv_obj_t* s_left_eye = nullptr;
+lv_obj_t* s_right_eye = nullptr;
+int s_current_eye_w = 24;
+int s_current_eye_h = 22;
+int s_current_eye_r = 6;
+int s_current_eye_x = 22;
+int s_current_eye_y = 2;
+int s_current_eye_angle = 0;
+bool s_blink_closed = false;
+
+void ApplyEyeStyle(lv_obj_t* eye, int w, int h, int radius, int x_ofs, int y_ofs, int angle = 0) {
+    if (eye == nullptr) {
+        return;
+    }
+    lv_obj_set_size(eye, w, h);
+    lv_obj_set_style_radius(eye, radius, 0);
+    lv_obj_set_style_bg_color(eye, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(eye, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(eye, 0, 0);
+    lv_obj_set_style_transform_angle(eye, angle, 0);
+    lv_obj_align(eye, LV_ALIGN_CENTER, x_ofs, y_ofs);
+}
+
+void ApplyCurrentEyesState() {
+    if (s_left_eye == nullptr || s_right_eye == nullptr) {
+        return;
+    }
+    int h = s_blink_closed ? 3 : s_current_eye_h;
+    int r = s_blink_closed ? 1 : s_current_eye_r;
+    ApplyEyeStyle(s_left_eye, s_current_eye_w, h, r, -s_current_eye_x, s_current_eye_y,
+                  s_current_eye_angle);
+    ApplyEyeStyle(s_right_eye, s_current_eye_w, h, r, s_current_eye_x, s_current_eye_y,
+                  -s_current_eye_angle);
+}
+
+void BlinkTimerCb(lv_timer_t* timer) {
+    (void)timer;
+    if (s_left_eye == nullptr || s_right_eye == nullptr) {
+        return;
+    }
+    s_blink_closed = !s_blink_closed;
+    ApplyCurrentEyesState();
+    if (s_blink_closed) {
+        lv_timer_set_period(timer, 140);
+    } else {
+        lv_timer_set_period(timer, 3200);
+    }
+}
+}  // namespace
 
 OledDisplay::OledDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel,
                          int width, int height, bool mirror_x, bool mirror_y)
@@ -193,7 +245,6 @@ void OledDisplay::SetupUI_128x64() {
     auto lvgl_theme = static_cast<LvglTheme*>(current_theme_);
     auto text_font = lvgl_theme->text_font()->font();
     auto icon_font = lvgl_theme->icon_font()->font();
-    auto large_icon_font = lvgl_theme->large_icon_font()->font();
 
     auto screen = lv_screen_active();
     lv_obj_set_style_text_font(screen, text_font, 0);
@@ -265,49 +316,38 @@ void OledDisplay::SetupUI_128x64() {
     lv_label_set_text(status_label_, Lang::Strings::INITIALIZING);
     lv_obj_align(status_label_, LV_ALIGN_CENTER, 0, 0);
 
-    /* Content */
+    /* Content: Rounded-rectangle robotic eyes on dark background */
     content_ = lv_obj_create(container_);
     lv_obj_set_scrollbar_mode(content_, LV_SCROLLBAR_MODE_OFF);
     lv_obj_set_style_radius(content_, 0, 0);
+    lv_obj_set_style_bg_color(content_, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(content_, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(content_, 0, 0);
+    lv_obj_set_style_border_width(content_, 0, 0);
     lv_obj_set_width(content_, LV_HOR_RES);
     lv_obj_set_flex_grow(content_, 1);
-    lv_obj_set_flex_flow(content_, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_flex_main_place(content_, LV_FLEX_ALIGN_CENTER, 0);
+    lv_obj_set_style_layout(content_, LV_LAYOUT_NONE, 0);
 
-    content_left_ = lv_obj_create(content_);
-    lv_obj_set_size(content_left_, 32, LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_all(content_left_, 0, 0);
-    lv_obj_set_style_border_width(content_left_, 0, 0);
+    content_left_ = nullptr;
+    emotion_label_ = nullptr;
+    content_right_ = nullptr;
+    chat_message_label_ = nullptr;
 
-    emotion_label_ = lv_label_create(content_left_);
-    lv_obj_set_style_text_font(emotion_label_, large_icon_font, 0);
-    lv_label_set_text(emotion_label_, MATERIAL_SYMBOLS_ROBOT_2);
-    lv_obj_center(emotion_label_);
-    lv_obj_set_style_pad_top(emotion_label_, 8, 0);
+    s_left_eye = lv_obj_create(content_);
+    s_right_eye = lv_obj_create(content_);
+    lv_obj_clear_flag(s_left_eye, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(s_right_eye, LV_OBJ_FLAG_SCROLLABLE);
 
-    content_right_ = lv_obj_create(content_);
-    lv_obj_set_size(content_right_, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_all(content_right_, 0, 0);
-    lv_obj_set_style_border_width(content_right_, 0, 0);
-    lv_obj_set_flex_grow(content_right_, 1);
-    lv_obj_add_flag(content_right_, LV_OBJ_FLAG_HIDDEN);
+    s_blink_closed = false;
+    s_current_eye_w = 24;
+    s_current_eye_h = 22;
+    s_current_eye_r = 6;
+    s_current_eye_x = 22;
+    s_current_eye_y = 2;
+    s_current_eye_angle = 0;
+    ApplyCurrentEyesState();
 
-    chat_message_label_ = lv_label_create(content_right_);
-    lv_label_set_text(chat_message_label_, "");
-    lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_style_text_align(chat_message_label_, LV_TEXT_ALIGN_LEFT, 0);
-    lv_obj_set_width(chat_message_label_, width_ - 32);
-    lv_obj_set_style_pad_top(chat_message_label_, 14, 0);
-
-    // Start scrolling subtitle after a delay
-    static lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_delay(&a, 1000);
-    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-    lv_obj_set_style_anim(chat_message_label_, &a, LV_PART_MAIN);
-    lv_obj_set_style_anim_duration(chat_message_label_, lv_anim_speed_clamped(60, 300, 60000),
-                                   LV_PART_MAIN);
+    lv_timer_create(BlinkTimerCb, 3200, nullptr);
 
     low_battery_popup_ = lv_obj_create(screen);
     lv_obj_set_scrollbar_mode(low_battery_popup_, LV_SCROLLBAR_MODE_OFF);
@@ -411,27 +451,59 @@ void OledDisplay::SetupUI_128x32() {
 }
 
 bool OledDisplay::SetEmotion(const char* emotion) {
-    auto lvgl_theme = static_cast<LvglTheme*>(current_theme_);
-    const char* utf8 = noto_emoji_get_utf8(emotion);
-    const lv_font_t* emotion_font = lvgl_theme->emoji_font()->font();
-    if (utf8 == nullptr) {
-        utf8 = material_symbols_get_utf8(emotion);
-        emotion_font = lvgl_theme->large_icon_font()->font();
-    }
     DisplayLockGuard lock(this);
-    if (emotion_label_ == nullptr) {
+    if (s_left_eye == nullptr || s_right_eye == nullptr) {
         return false;
     }
-    if (utf8 != nullptr) {
-        lv_obj_set_style_text_font(emotion_label_, emotion_font, 0);
-        lv_label_set_text(emotion_label_, utf8);
-        return true;
+
+    std::string e = (emotion != nullptr) ? emotion : "neutral";
+
+    if (e == "happy" || e == "laughing" || e == "funny" || e == "loving" || e == "confident") {
+        s_current_eye_w = 26;
+        s_current_eye_h = 14;
+        s_current_eye_r = 7;
+        s_current_eye_x = 22;
+        s_current_eye_y = 0;
+        s_current_eye_angle = 0;
+    } else if (e == "sad" || e == "crying" || e == "disappointed") {
+        s_current_eye_w = 22;
+        s_current_eye_h = 16;
+        s_current_eye_r = 5;
+        s_current_eye_x = 22;
+        s_current_eye_y = 5;
+        s_current_eye_angle = -120;
+    } else if (e == "angry" || e == "annoyed" || e == "furious") {
+        s_current_eye_w = 24;
+        s_current_eye_h = 14;
+        s_current_eye_r = 4;
+        s_current_eye_x = 22;
+        s_current_eye_y = 2;
+        s_current_eye_angle = 150;
+    } else if (e == "surprised" || e == "shocked" || e == "winking") {
+        s_current_eye_w = 22;
+        s_current_eye_h = 26;
+        s_current_eye_r = 9;
+        s_current_eye_x = 22;
+        s_current_eye_y = 1;
+        s_current_eye_angle = 0;
+    } else if (e == "sleepy" || e == "relaxed") {
+        s_current_eye_w = 24;
+        s_current_eye_h = 6;
+        s_current_eye_r = 3;
+        s_current_eye_x = 22;
+        s_current_eye_y = 4;
+        s_current_eye_angle = 0;
+    } else {
+        s_current_eye_w = 24;
+        s_current_eye_h = 22;
+        s_current_eye_r = 6;
+        s_current_eye_x = 22;
+        s_current_eye_y = 2;
+        s_current_eye_angle = 0;
     }
-    // Neither font has a glyph for this name, so what is shown is the neutral placeholder and
-    // not the emotion that was asked for.
-    lv_obj_set_style_text_font(emotion_label_, lvgl_theme->emoji_font()->font(), 0);
-    lv_label_set_text(emotion_label_, NOTO_EMOJI_NEUTRAL);
-    return false;
+
+    ApplyCurrentEyesState();
+    return true;
 }
 
 void OledDisplay::SetTheme(Theme* theme) {
